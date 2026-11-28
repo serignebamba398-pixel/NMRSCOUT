@@ -4,6 +4,7 @@
 
 import React, { useRef, useState, useEffect, useMemo, useCallback } from "react";
 import { useMeasureWidth } from "../../hooks/useMeasureWidth";
+import { createPpmAxisTicks } from "../../utils/ppmAxisTicks";
 import {
   COLOR_THEORY,
   COLOR_EXP,
@@ -190,13 +191,11 @@ function StickChart({
     // PPM tick labels.
     ctx.fillStyle = AXIS;
     ctx.font = "12px ui-sans-serif, system-ui, -apple-system";
-    const ticks = 6;
-    for (let i = 0; i <= ticks; i++) {
-      const t = i / ticks;
-      const ppm = range.minX + t * (range.maxX - range.minX);
+    const ticks = createPpmAxisTicks(ctx, range.minX, range.maxX, gridW);
+    for (const { t, label } of ticks) {
       const x = PAD + (reverse ? 1 - t : t) * gridW;
       ctx.textAlign = "center";
-      ctx.fillText(String(ppm), x, H - 8);
+      ctx.fillText(label, x, H - 8);
     }
 
     // Zoom selection rectangle

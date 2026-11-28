@@ -5,12 +5,18 @@
 import React, { useRef, useState, useEffect, useMemo, useCallback } from "react";
 import { useMeasureWidth } from "../../hooks/useMeasureWidth";
 import { AXIS, PLOT_HEIGHT } from "../../constants/colors";
+import { createPpmAxisTicks } from "../../utils/ppmAxisTicks";
 
 const COLOR_THEORY = "#2563eb";
 const BG = "#f8fafc";
+// Shared by drawing and mouse-to-ppm conversion to keep zoom selections aligned.
+const PAD_LEFT = 64;
+const PAD_RIGHT = 30;
+const PAD_TOP = 12;
+const PAD_BOTTOM = 42;
 
 /**
- * Canvas renderer for 2D spectra (COSY and HSQC).
+ * Canvas renderer for 2D spectra (COSY, TOCSY and HSQC).
  * Use contour data to redraw the visible region on zoom.
  * 
  * @param {Object} contourData - Contour data: {contours: [{level, paths}], f1_range, f2_range}.
@@ -98,11 +104,6 @@ function Scatter2D({
     const DPR = window.devicePixelRatio || 1;
     const W = width;
     const H = height;
-    // Asymmetric padding: more space for spectrum on right and top
-    const PAD_LEFT = 35;   // Space for F1 labels
-    const PAD_RIGHT = 10;  // Minimal right padding
-    const PAD_TOP = 8;     // Minimal top padding
-    const PAD_BOTTOM = 28; // Space for F2 labels
     const gridW = W - PAD_LEFT - PAD_RIGHT;
     const gridH = H - PAD_TOP - PAD_BOTTOM;
 
@@ -154,8 +155,6 @@ function Scatter2D({
     }
 
     // Draw axes without background grid lines.
-    const nGridX = 5;
-    const nGridY = 5;
     ctx.strokeStyle = AXIS;
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -202,20 +201,18 @@ function Scatter2D({
     ctx.fillStyle = AXIS;
     ctx.font = "10px ui-sans-serif, system-ui, -apple-system";
     ctx.textAlign = "center";
-    for (let i = 0; i <= nGridX; i++) {
-      const t = i / nGridX;
-      const f2 = ranges.f2[1] - t * f2Range;
+    const xTicks = createPpmAxisTicks(ctx, ranges.f2[1], ranges.f2[0], gridW, 5);
+    for (const { t, label } of xTicks) {
       const x = PAD_LEFT + t * gridW;
-      ctx.fillText(String(f2), x, H - 8);
+      ctx.fillText(label, x, H - 24);
     }
-    ctx.fillText("F2 (ppm)", PAD_LEFT + gridW / 2, H - 1);
+    ctx.fillText("F2 (ppm)", PAD_LEFT + gridW / 2, H - 6);
 
     ctx.textAlign = "right";
-    for (let i = 0; i <= nGridY; i++) {
-      const t = i / nGridY;
-      const f1 = ranges.f1[0] + t * f1Range;
+    const yTicks = createPpmAxisTicks(ctx, ranges.f1[0], ranges.f1[1], gridH, 5, true);
+    for (const { t, label } of yTicks) {
       const y = PAD_TOP + t * gridH;
-      ctx.fillText(String(f1), PAD_LEFT - 3, y + 3);
+      ctx.fillText(label, PAD_LEFT - 6, y + 3);
     }
     ctx.save();
     ctx.translate(8, PAD_TOP + gridH / 2);
@@ -291,11 +288,6 @@ function Scatter2D({
     if (!drag) return;
     e.preventDefault();
 
-    // Use same padding values as in useEffect
-    const PAD_LEFT = 35;
-    const PAD_RIGHT = 10;
-    const PAD_TOP = 8;
-    const PAD_BOTTOM = 28;
     const rect = e.currentTarget.getBoundingClientRect();
     const W = rect.width;
     const H = rect.height;
