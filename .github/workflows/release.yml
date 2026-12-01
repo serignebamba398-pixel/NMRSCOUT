@@ -244,6 +244,21 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npm run dist
 
+      - name: Download Tutorial data
+        shell: powershell
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $tutorialZip = Join-Path $env:RUNNER_TEMP "Tutorial.zip"
+          Write-Host "Downloading Tutorial.zip from assets release..."
+          gh release download assets -p "Tutorial.zip" -D "$env:RUNNER_TEMP" -R "$env:GITHUB_REPOSITORY"
+          if (-not (Test-Path $tutorialZip)) {
+            throw "Tutorial.zip not found in assets release. Upload it first with: gh release upload assets Tutorial.zip"
+          }
+          $tutorialDest = Join-Path $env:RUNNER_TEMP "Tutorial"
+          Expand-Archive -Path $tutorialZip -DestinationPath $tutorialDest -Force
+          Write-Host "Tutorial extracted: $((Get-ChildItem $tutorialDest -Recurse -File).Count) files"
+
       - name: Create portable ZIP
         shell: powershell
         run: |
@@ -251,10 +266,21 @@ jobs:
           if (-not (Test-Path $unpackedDir)) {
             throw "win-unpacked folder not found"
           }
+
+          # Inject Tutorial folder alongside the app
+          $tutorialSrc = Join-Path $env:RUNNER_TEMP "Tutorial"
+          if (Test-Path $tutorialSrc) {
+            $tutorialDest = Join-Path $unpackedDir "Tutorial"
+            Copy-Item -Path $tutorialSrc -Destination $tutorialDest -Recurse -Force
+            Write-Host "Tutorial included in portable ($((Get-ChildItem $tutorialDest -Recurse -File).Count) files)"
+          } else {
+            Write-Warning "Tutorial folder not found, skipping"
+          }
+
           $zipPath = "dist\NMRScout-v1.0.0-portable.zip"
           Write-Host "Creating portable ZIP: $zipPath"
           Compress-Archive -Path "$unpackedDir\*" -DestinationPath $zipPath -Force
-          Write-Host "ZIP created: $((Get-Item $zipPath).Length / 1MB) MB"
+          Write-Host "ZIP created: $([math]::Round((Get-Item $zipPath).Length / 1MB, 1)) MB"
 
       - name: Verify dist artifacts
         shell: powershell
