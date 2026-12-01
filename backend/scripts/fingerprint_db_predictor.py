@@ -14,6 +14,10 @@ import pickle
 import json
 from collections import defaultdict
 from typing import Dict, List, Tuple, Optional
+from nmrshiftdb_exact import (
+    REVISION as NMRSHIFTDB_1H_REVISION, populate_exact_1h_groups, proton_group_keys,
+    proton_group_keys_no_stereo,
+)
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import multiprocessing
 
@@ -1213,6 +1217,7 @@ class FingerprintPredictor:
     _db_mtime = None
     _exact_db = None
     _exact_1h_groups = None
+    _nmrshiftdb_1h_metadata = {}
     _exact_13c_groups = None
 
     def __new__(cls):
@@ -1255,6 +1260,12 @@ class FingerprintPredictor:
                 return
 
             repaired = self._repair_bmrb_ambiguities(data)
+            try:
+                repaired = self._upgrade_nmrshiftdb_exact_1h(data) or repaired
+            except (OSError, ValueError) as exc:
+                # An unavailable source must not trigger a full database rebuild.
+                print(f"[FingerprintPredictor] NMRShiftDB exact-1H upgrade deferred: {exc}")
+            FingerprintPredictor._nmrshiftdb_1h_metadata = data.get('nmrshiftdb_1h_metadata', {})
 
             FingerprintPredictor._db = {}
             for radius in SUPPORTED_RADII:
@@ -1291,6 +1302,23 @@ class FingerprintPredictor:
             print(f"[FingerprintPredictor] Error loading cache: {e}")
             self._build_database()
 
+    def _upgrade_nmrshiftdb_exact_1h(self, data):
+        """Add the source-aware proton index without rebuilding fingerprints."""
+        if data.get('nmrshiftdb_1h_metadata', {}).get('revision') == NMRSHIFTDB_1H_REVISION:
+            return False
+        if not os.path.exists(NMRSHIFTDB_FILE):
+            print("[FingerprintPredictor] NMRShiftDB exact-1H upgrade deferred: SDF unavailable")
+            return False
+        print("[FingerprintPredictor] Building NMRShiftDB exact-1H groups...", flush=True)
+        report = populate_exact_1h_groups(
+            NMRSHIFTDB_FILE, data.setdefault('exact_1h_groups', {}), normalize_solvent,
+        )
+        if not report['counts'].get('spectra_processed'):
+            raise ValueError("NMRShiftDB source contains no readable 1H spectra")
+        data['nmrshiftdb_1h_metadata'] = report
+        print(f"[FingerprintPredictor] NMRShiftDB exact-1H: {report['counts']}", flush=True)
+        return True
+
     def _build_database(self):
         """Build the fingerprint database."""
         import time
@@ -1316,6 +1344,9 @@ class FingerprintPredictor:
         )
 
         count_nmrdb = self._load_nmrshiftdb(db_by_radius, fp_to_env, exact_db=exact_db, db_composite=db_composite_by_radius)
+        proton_data = {'exact_1h_groups': exact_1h_groups}
+        self._upgrade_nmrshiftdb_exact_1h(proton_data)
+        FingerprintPredictor._nmrshiftdb_1h_metadata = proton_data.get('nmrshiftdb_1h_metadata', {})
 
         count_spectra = self._load_nmr_spectra(db_by_radius, fp_to_env, exact_db=exact_db, db_composite=db_composite_by_radius)
 
@@ -1428,6 +1459,7 @@ class FingerprintPredictor:
 
             data = {
                 'bmrb_ambiguity_revision': REVISION,
+                'nmrshiftdb_1h_metadata': FingerprintPredictor._nmrshiftdb_1h_metadata,
                 'version': '15.0',
                 'indexes': indexes_serializable,
                 'indexes_composite': composite_serializable,
@@ -2132,51 +2164,130 @@ class FingerprintPredictor:
         if not FingerprintPredictor._exact_1h_groups:
             return {}
 
+        # Closest-solvent fallback order for exact 1H: try requested solvent first,
+        # then closest protic/polar equivalents before giving up on exact matching.
+        EXACT_SOLVENT_FALLBACK = {
+            'D2O':        ['MeOD', 'Acetone-d6', 'Unreported'],
+            'MeOD':       ['D2O', 'Acetone-d6', 'CDCl3', 'DMSO-d6', 'Unreported'],
+            'DMSO-d6':    ['MeOD', 'Acetone-d6', 'CDCl3', 'Unreported'],
+            'CDCl3':      ['Acetone-d6', 'MeOD', 'DMSO-d6', 'Unreported'],
+            'Acetone-d6': ['CDCl3', 'MeOD', 'DMSO-d6', 'Unreported'],
+            'Unreported': ['CDCl3', 'DMSO-d6', 'MeOD', 'Acetone-d6'],
+        }
+
         try:
             from rdkit.Chem import inchi as rdkit_inchi
             mol_no_h = Chem.RemoveHs(mol_with_h)
             inchikey = rdkit_inchi.MolToInchiKey(mol_no_h)
             molecule_entry = FingerprintPredictor._exact_1h_groups.get(inchikey, {})
+
+            solvent_norm = normalize_solvent(solvent)
+            solvents_to_try = [solvent_norm] + EXACT_SOLVENT_FALLBACK.get(solvent_norm, [])
+
             solvent_entry = None
-            for sol_key in get_solvent_variants(normalize_solvent(solvent)):
-                if sol_key in molecule_entry:
-                    solvent_entry = molecule_entry[sol_key]
+            for candidate_solvent in solvents_to_try:
+                for sol_key in get_solvent_variants(candidate_solvent):
+                    if sol_key in molecule_entry:
+                        solvent_entry = molecule_entry[sol_key]
+                        if candidate_solvent != solvent_norm:
+                            logger.debug(f"Exact 1H: D2O data not found, using {candidate_solvent} as fallback")
+                        break
+                if solvent_entry:
                     break
+
             if not solvent_entry:
                 return {}
 
             query_groups = defaultdict(list)
+            nmr_groups = defaultdict(list)
+            nmr_keys = proton_group_keys(mol_with_h) if any(
+                key.startswith('nmrshiftdb:') for key in solvent_entry
+            ) else {}
+            has_legacy_groups = any(not key.startswith('nmrshiftdb:') for key in solvent_entry)
             for heavy in mol_with_h.GetAtoms():
                 if heavy.GetAtomicNum() == 1:
                     continue
                 h_indices = sorted(n.GetIdx() for n in heavy.GetNeighbors() if n.GetAtomicNum() == 1)
                 if not h_indices:
                     continue
-                heavy_key = str(get_atom_fingerprint(
-                    mol_with_h, heavy.GetIdx(), RADIUS_ULTRA_EXACT, heavy_only=True
-                ))
-                query_groups[heavy_key].append((heavy.GetIdx(), h_indices))
+                if has_legacy_groups:
+                    heavy_key = str(get_atom_fingerprint(
+                        mol_with_h, heavy.GetIdx(), RADIUS_ULTRA_EXACT, heavy_only=True
+                    ))
+                    query_groups[heavy_key].append((heavy.GetIdx(), h_indices))
+                if heavy.GetIdx() in nmr_keys:
+                    nmr_groups[nmr_keys[heavy.GetIdx()]].append((heavy.GetIdx(), h_indices))
 
-            assignments = {}
-            for heavy_key, groups in query_groups.items():
-                records = solvent_entry.get(heavy_key, [])
-                compatible = [r for r in records if int(r.get('n_h', 0)) == len(groups[0][1])]
-                if len(compatible) != len(groups):
-                    continue
+            # Existing BMRB assignments take priority; NMRShiftDB fills gaps.
+            query_groups.update(nmr_groups)
 
-                groups_sorted = sorted(groups, key=lambda item: item[0])
-                records_sorted = sorted(
-                    compatible,
-                    key=lambda r: tuple(float(v) for v in r.get('shifts', [])),
-                )
-                for (_, h_indices), record in zip(groups_sorted, records_sorted):
-                    shifts = [float(v) for v in record.get('shifts', [])]
-                    if len(shifts) == 1 and len(h_indices) > 1:
-                        shifts = shifts * len(h_indices)
-                    if len(shifts) != len(h_indices):
+            def _resolve_groups(groups_dict):
+                result = {}
+                for heavy_key, groups in groups_dict.items():
+                    records = solvent_entry.get(heavy_key, [])
+                    compatible = [r for r in records if int(r.get('n_h', 0)) == len(groups[0][1])]
+                    # Deduplicate records that come from repeated BMRB experiments
+                    # on the same molecule (identical shifts tuple = same measurement).
+                    # Without this, 2 experiments × 2 methyls = 4 records for 2 groups
+                    # causes the len(compatible) != len(groups) guard to reject the match.
+                    if len(compatible) > len(groups):
+                        seen_shifts = {}
+                        deduped = []
+                        for r in compatible:
+                            sig = tuple(r.get('shifts', []))
+                            if sig not in seen_shifts:
+                                seen_shifts[sig] = r
+                                deduped.append(r)
+                        compatible = deduped
+                    if len(compatible) != len(groups):
                         continue
-                    for h_idx, shift in zip(h_indices, sorted(shifts)):
-                        assignments[h_idx] = shift
+                    groups_sorted = sorted(groups, key=lambda item: item[0])
+                    records_sorted = sorted(
+                        compatible,
+                        key=lambda r: tuple(float(v) for v in r.get('shifts', [])),
+                    )
+                    for (_, h_indices), record in zip(groups_sorted, records_sorted):
+                        shifts = [float(v) for v in record.get('shifts', [])]
+                        if len(shifts) == 1 and len(h_indices) > 1:
+                            shifts = shifts * len(h_indices)
+                        if len(shifts) != len(h_indices):
+                            continue
+                        for h_idx, shift in zip(h_indices, sorted(shifts)):
+                            result.setdefault(h_idx, shift)
+                return result
+
+            assignments = _resolve_groups(query_groups)
+
+            # Stereo-agnostic fallback: if the stereo-aware nmrshiftdb: keys
+            # produced no match, the NMRShiftDB molecule was likely stored without
+            # stereo wedge bonds (flat SMILES → different SHA-256).  Enantiomers
+            # have identical 1H shifts in achiral solvents, so a stereo-stripped
+            # retry is physically correct.
+            has_nmr_keys = any(k.startswith('nmrshiftdb:') for k in solvent_entry)
+            if not assignments and has_nmr_keys:
+                try:
+                    fallback_keys = proton_group_keys_no_stereo(mol_with_h)
+                    fb_groups = defaultdict(list)
+                    for heavy in mol_with_h.GetAtoms():
+                        if heavy.GetAtomicNum() == 1:
+                            continue
+                        h_indices = sorted(
+                            n.GetIdx() for n in heavy.GetNeighbors()
+                            if n.GetAtomicNum() == 1
+                        )
+                        if not h_indices:
+                            continue
+                        if heavy.GetIdx() in fallback_keys:
+                            fb_groups[fallback_keys[heavy.GetIdx()]].append(
+                                (heavy.GetIdx(), h_indices)
+                            )
+                    assignments = _resolve_groups(fb_groups)
+                    if assignments:
+                        logger.debug("Exact 1H: stereo-agnostic fallback matched "
+                                     f"{len(assignments)} proton(s)")
+                except Exception as fb_exc:
+                    logger.debug(f"Exact 1H stereo-agnostic fallback error: {fb_exc}")
+
             return assignments
         except Exception as exc:
             logger.debug(f"Exact 1H group-match error: {exc}")
@@ -2191,16 +2302,35 @@ class FingerprintPredictor:
         if not FingerprintPredictor._exact_13c_groups:
             return {}
 
+        EXACT_SOLVENT_FALLBACK_13C = {
+            'D2O':        ['MeOD', 'Acetone-d6', 'Unreported'],
+            'MeOD':       ['D2O', 'Acetone-d6', 'CDCl3', 'DMSO-d6', 'Unreported'],
+            'DMSO-d6':    ['MeOD', 'Acetone-d6', 'CDCl3', 'Unreported'],
+            'CDCl3':      ['Acetone-d6', 'MeOD', 'DMSO-d6', 'Unreported'],
+            'Acetone-d6': ['CDCl3', 'MeOD', 'DMSO-d6', 'Unreported'],
+            'Unreported': ['CDCl3', 'DMSO-d6', 'MeOD', 'Acetone-d6'],
+        }
+
         try:
             from rdkit.Chem import inchi as rdkit_inchi
             mol_no_h = Chem.RemoveHs(mol_with_h)
             inchikey = rdkit_inchi.MolToInchiKey(mol_no_h)
             molecule_entry = FingerprintPredictor._exact_13c_groups.get(inchikey, {})
+
+            solvent_norm = normalize_solvent(solvent)
+            solvents_to_try = [solvent_norm] + EXACT_SOLVENT_FALLBACK_13C.get(solvent_norm, [])
+
             solvent_entry = None
-            for sol_key in get_solvent_variants(normalize_solvent(solvent)):
-                if sol_key in molecule_entry:
-                    solvent_entry = molecule_entry[sol_key]
+            for candidate_solvent in solvents_to_try:
+                for sol_key in get_solvent_variants(candidate_solvent):
+                    if sol_key in molecule_entry:
+                        solvent_entry = molecule_entry[sol_key]
+                        if candidate_solvent != solvent_norm:
+                            logger.debug(f"Exact 13C: {solvent_norm} data not found, using {candidate_solvent} as fallback")
+                        break
+                if solvent_entry:
                     break
+
             if not solvent_entry:
                 return {}
 
@@ -2216,6 +2346,16 @@ class FingerprintPredictor:
             assignments = {}
             for carbon_key, carbon_indices in query_groups.items():
                 records = solvent_entry.get(carbon_key, [])
+                # Deduplicate repeated BMRB experiments (same shifts = same measurement).
+                if len(records) > len(carbon_indices):
+                    seen_shifts: dict = {}
+                    deduped_c = []
+                    for r in records:
+                        sig = tuple(r.get('shifts', []))
+                        if sig not in seen_shifts:
+                            seen_shifts[sig] = r
+                            deduped_c.append(r)
+                    records = deduped_c
                 if len(records) != len(carbon_indices):
                     continue
                 carbon_sorted = sorted(carbon_indices)
@@ -2328,10 +2468,10 @@ class FingerprintPredictor:
                         COMPOSITE_SOLVENT_FALLBACK = {
                             'CDCl3': ['Acetone-d6', 'MeOD', 'DMSO-d6', 'Unreported'],
                             'Acetone-d6': ['CDCl3', 'MeOD', 'DMSO-d6', 'Unreported'],
-                            'MeOD': ['Acetone-d6', 'CDCl3', 'DMSO-d6', 'Unreported'],
+                            'MeOD': ['D2O', 'Acetone-d6', 'CDCl3', 'DMSO-d6', 'Unreported'],
                             'DMSO-d6': ['MeOD', 'Acetone-d6', 'CDCl3', 'Unreported'],
                             'Unreported': ['CDCl3', 'DMSO-d6', 'MeOD', 'Acetone-d6'],
-                            'D2O': []
+                            'D2O': ['MeOD', 'DMSO-d6', 'Acetone-d6', 'Unreported'],
                         }
                         composite_fallbacks = COMPOSITE_SOLVENT_FALLBACK.get(solvent_norm, [])
 
@@ -2414,10 +2554,10 @@ class FingerprintPredictor:
         SOLVENT_FALLBACK_HIERARCHY = {
             'CDCl3': ['Acetone-d6', 'MeOD', 'DMSO-d6', 'Unreported'],
             'Acetone-d6': ['CDCl3', 'MeOD', 'DMSO-d6', 'Unreported'],
-            'MeOD': ['Acetone-d6', 'CDCl3', 'DMSO-d6', 'Unreported'],
+            'MeOD': ['D2O', 'Acetone-d6', 'CDCl3', 'DMSO-d6', 'Unreported'],
             'DMSO-d6': ['MeOD', 'Acetone-d6', 'CDCl3', 'Unreported'],
             'Unreported': ['CDCl3', 'DMSO-d6', 'MeOD', 'Acetone-d6'],
-            'D2O': []
+            'D2O': ['MeOD', 'DMSO-d6', 'Acetone-d6', 'Unreported'],
         }
 
         fp_by_radius = {r: get_atom_fingerprint(mol_with_h, atom_idx, r)

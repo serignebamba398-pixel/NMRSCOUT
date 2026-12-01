@@ -18,6 +18,12 @@ const { startPreventSleep, stopPreventSleep } = require('../utils/sleepPreventio
 
 const ANNOTATION_SEM = new Semaphore(2);
 
+function normalizeProgressPercent(value, lastPercent) {
+  const percent = Number(value);
+  if (!Number.isFinite(percent)) return null;
+  return Math.max(lastPercent, Math.min(100, Math.max(0, percent)));
+}
+
 /**
  * Generate tolerance string for filename
  * Examples:
@@ -151,7 +157,7 @@ async function handleAnnotation(req, res, method) {
     });
 
     let outputBuffer = '';
-    let lastPercent = 0;
+    let lastPercent = 3;
     // No artificial heartbeat - rely on the R script real progress
 
     if (process.platform === 'win32' && child.pid) {
@@ -188,7 +194,7 @@ async function handleAnnotation(req, res, method) {
         type: 'annotation',
         status: TaskStatus.RUNNING,
         annotationType,
-        progress: { current: 0, total: 100, percent: 0 },
+        progress: { current: 3, total: 100, percent: 3 },
         options: optimizedParams,
         workDir,
         projectId,
@@ -209,16 +215,18 @@ async function handleAnnotation(req, res, method) {
         if (!line.trim()) return;
         try {
           const parsed = JSON.parse(line);
-          // Update lastPercent when the script emits progress
-          if (parsed.type === 'progress' && typeof parsed.percent === 'number') {
-            lastPercent = parsed.percent;
+          if (parsed.type === 'progress') {
+            const percent = normalizeProgressPercent(parsed.percent, lastPercent);
+            if (percent === null || percent <= lastPercent) return;
+            lastPercent = percent;
+            const progressEvent = { ...parsed, percent };
             // Update the checkpoint as progress is reported.
-            if (ENABLE_TASK_PERSISTENCE && parsed.percent % 10 === 0) {
+            if (ENABLE_TASK_PERSISTENCE && percent % 10 === 0) {
               saveCheckpoint(taskId, {
                 type: 'annotation',
                 status: TaskStatus.RUNNING,
                 annotationType,
-                progress: { current: parsed.percent, total: 100, percent: parsed.percent },
+                progress: { current: percent, total: 100, percent },
                 options: optimizedParams,
                 workDir,
                 projectId,
@@ -230,8 +238,10 @@ async function handleAnnotation(req, res, method) {
                 },
               });
             }
+            sseSend(res, progressEvent);
+          } else {
+            sseSend(res, parsed);
           }
-          sseSend(res, parsed);
         } catch {
           sseSend(res, { type: 'log', message: line });
         }
@@ -529,7 +539,7 @@ async function handleAnnotationFromPrediction(req, res, method) {
     });
 
     let outputBuffer = '';
-    let lastPercent = 0;
+    let lastPercent = 1;
     // No artificial heartbeat - rely on the R script real progress
 
     const taskInfo = {
@@ -565,15 +575,9 @@ async function handleAnnotationFromPrediction(req, res, method) {
           const parsed = JSON.parse(line);
 
           if (parsed.type === 'progress') {
-            let p = Number(parsed.percent);
+            const p = normalizeProgressPercent(parsed.percent, lastPercent);
 
-            if (p >= 0 && p <= 1) {
-              p = p * 100;
-            }
-
-            p = Math.max(lastPercent, Math.min(100, Math.floor(p)));
-
-            if (p > lastPercent) {
+            if (p !== null && p > lastPercent) {
               lastPercent = p;
               sseSend(res, {
                 type: 'progress',
@@ -873,4 +877,5 @@ async function handleAnnotationFromPrediction(req, res, method) {
 module.exports = {
   handleAnnotation,
   handleAnnotationFromPrediction,
+  normalizeProgressPercent,
 };
