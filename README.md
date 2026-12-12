@@ -141,4 +141,10 @@ ML models and data files (`.pt`, `.npz`, `.pkl`, `.sd`, and `.jar`) are not stor
 
 ## License
 
-Private project. All rights reserved.
+NMRSCOUT is licensed under the [Apache License, Version 2.0](LICENSE).
+
+It includes code derived from third-party projects, in particular the SGNN
+chemical shift predictor from
+[AstraZeneca/hsqc_structure_elucidation](https://github.com/AstraZeneca/hsqc_structure_elucidation)
+(Apache 2.0), based on Han et al., *Phys. Chem. Chem. Phys.* 24, 26870 (2022).
+See [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

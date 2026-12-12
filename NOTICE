@@ -1,0 +1,23 @@
+NMRSCOUT
+Copyright 2026 NMRSCOUT contributors
+
+This product is licensed under the Apache License, Version 2.0
+(see the LICENSE file).
+
+This product includes software derived from the following projects:
+
+- hsqc_structure_elucidation, by AstraZeneca (Martin Priessner et al.),
+  licensed under the Apache License, Version 2.0.
+  https://github.com/AstraZeneca/hsqc_structure_elucidation
+
+- nmr_sgnn, source code for "Scalable graph neural network for NMR
+  chemical shift prediction", J. Han, H. Kang, S. Kang, Y. Kwon, D. Lee
+  and Y.-S. Choi, Physical Chemistry Chemical Physics 24, 26870-26878
+  (2022), doi:10.1039/D2CP04542G.
+  https://github.com/hjm9702/nmr_sgnn
+
+- DGL-LifeSci (Path-Augmented Graph Transformer Network implementation),
+  by Amazon Web Services, licensed under the Apache License, Version 2.0.
+  https://github.com/awslabs/dgl-lifesci
+
+See THIRD_PARTY_NOTICES.md for details.
