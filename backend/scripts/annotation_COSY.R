@@ -488,7 +488,8 @@ gfilter_groups_par_coverage_2D <- function(groups, molecule_shifts, tol_F1, tol_
     if (!nrow(uniq_ms)) {
         return(out)
     }
-    for (grp in groups) {
+    for (entry in groups) {
+        grp <- entry$ppms
         coords <- spectrum_matrix[ppm_matrix %in% grp, .(ppm_F1, ppm_F2)]
         if (!nrow(coords)) next
         covered <- vapply(seq_len(nrow(uniq_ms)), function(i) {
@@ -497,7 +498,7 @@ gfilter_groups_par_coverage_2D <- function(groups, molecule_shifts, tol_F1, tol_
             any(abs(coords$ppm_F1 - m1) <= tol_F1 & abs(coords$ppm_F2 - m2) <= tol_F2)
         }, logical(1))
         cov <- if (length(covered)) mean(covered) * 100 else 0
-        if (cov >= cov_thresh) out[[length(out) + 1]] <- grp
+        if (cov >= cov_thresh) out[[length(out) + 1]] <- entry
     }
     out
 }
@@ -707,7 +708,7 @@ former_groupes_stocsy_2D <- function(matched_ppms, molecule_shifts, tol_match_F1
         )
         if (is.null(dt_stocsy) || !nrow(dt_stocsy)) next
         stocsy_ppms <- sort(unique(dt_stocsy$ppm_matrix))
-        groups_stocsy[[length(groups_stocsy) + 1]] <- stocsy_ppms
+        groups_stocsy[[length(groups_stocsy) + 1]] <- list(pivot = pivot, ppms = stocsy_ppms)
     }
 
     if (length(groups_stocsy) == 0) {
@@ -726,8 +727,8 @@ former_groupes_stocsy_2D <- function(matched_ppms, molecule_shifts, tol_match_F1
     all_results <- list()
 
     for (idx in seq_along(groups_stocsy)) {
-        grp <- groups_stocsy[[idx]]
-        pivot <- baseline_candidates[idx]
+        grp   <- groups_stocsy[[idx]]$ppms
+        pivot <- groups_stocsy[[idx]]$pivot
         pivot_int <- int_desc[ppms_desc == pivot][1]
 
         if (is.na(pivot_int) || pivot_int == 0) next
