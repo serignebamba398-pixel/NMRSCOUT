@@ -1,3 +1,10 @@
+# Copyright 2026 NMRSCOUT contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Based on nmr_sgnn from AstraZeneca/hsqc_structure_elucidation (Apache-2.0),
+# itself derived from Han et al., Phys. Chem. Chem. Phys. 24, 26870 (2022).
+# Modified for NMRSCOUT: see THIRD_PARTY_NOTICES.md and the Git history.
+
 # ml_dependencies/dataset.py
 import os
 import numpy as np
