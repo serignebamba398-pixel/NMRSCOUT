@@ -7710,6 +7710,9 @@ def _count_undefined_double_bonds(mol: Chem.Mol) -> Tuple[int, int]:
 
 def _validate_molecular_structure(mol: Chem.Mol, smiles: str) -> None:
 
+    # Work on a copy: re-sanitizing in place leaves aromatic rings that can no
+    # longer be kekulized, which corrupts the caller's 13C model input.
+    mol = Chem.Mol(mol)
     try:
         Chem.SanitizeMol(mol, Chem.SanitizeFlags.SANITIZE_ALL ^ Chem.SanitizeFlags.SANITIZE_SETAROMATICITY)
         Chem.SetAromaticity(mol)

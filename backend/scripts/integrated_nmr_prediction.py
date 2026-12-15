@@ -1297,6 +1297,24 @@ class ModelBundle:
     mean_std_1h: Optional[Tuple[float, float]]
     mean_std_13c: Optional[Tuple[float, float]]
 
+def _select_main_fragment(mol: Chem.Mol, smiles: str) -> Tuple[Chem.Mol, str]:
+    """Keep only the main fragment of a multi-fragment SMILES (salts, mixtures).
+
+    1H, 13C and multiplicity predictions must all start from the same molecule:
+    shifts are assigned by atom order, so an extra fragment would misalign them.
+    The fragment with the most heavy atoms wins; on a tie, the one with the most
+    bonds (cyclic rather than open-chain sugar). Single-fragment input is unchanged.
+    """
+    frags = Chem.GetMolFrags(mol, asMols=True)
+    if len(frags) < 2:
+        return mol, smiles
+    main = max(frags, key=lambda m: (m.GetNumHeavyAtoms(), m.GetNumBonds()))
+    main_smiles = Chem.MolToSmiles(main)
+    main_mol = Chem.MolFromSmiles(main_smiles)
+    if main_mol is None:
+        raise ValueError(f"Invalid main fragment: {main_smiles}")
+    return main_mol, main_smiles
+
 def process_one_smiles(
     smiles: str,
     mol_id: str,
@@ -1322,9 +1340,13 @@ def process_one_smiles(
     if mol is None:
         raise ValueError(f"SMILES invalide : {smiles}")
 
+    mol, smiles = _select_main_fragment(mol, smiles)
+    if smiles != original_input_smiles:
+        send_log(f"[{mol_id}] [WARN] Multi-fragment SMILES: only the main fragment is predicted: {smiles}")
+
     if multiplicity_mod and hasattr(multiplicity_mod, '_validate_molecular_structure'):
         try:
-            multiplicity_mod._validate_molecular_structure(mol, original_input_smiles)
+            multiplicity_mod._validate_molecular_structure(mol, smiles)
         except ValueError as ve:
             send_error(f"[{mol_id}] Structure moléculaire invalide", error=str(ve))
             raise
@@ -1625,7 +1647,7 @@ def process_one_smiles(
 
     final_name = f"{sanitize_filename(mol_id)}_predicted.sdf"
     sdf_path = generate_sdf_with_shifts(
-        smiles=original_input_smiles,
+        smiles=smiles,
         mol_original=mol,
         shifts_1h=pred_1h,
         shifts_13c=pred_13c,
@@ -1932,7 +1954,7 @@ def process_one_smiles(
             if write_mult_json or return_payload:
                 payload = {
                     "mol_id": mol_id,
-                    "smiles": original_input_smiles,
+                    "smiles": smiles,
                     "solvent": sp.get("solvent", "CDCl3"),
                     "freq_MHz": float(sp.get("freq_mhz", 700.0)),
                     "temperature_K": float(sp.get("temperature_k", 298.15)),
